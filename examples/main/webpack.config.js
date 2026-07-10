@@ -6,7 +6,7 @@ module.exports = {
   output: {
     path: path.resolve(__dirname, 'dist'),
     filename: 'host.[contenthash:8].js',
-    publicPath: 'http://localhost:3000/',
+    publicPath: '/',
     clean: true,
   },
   module: {
@@ -43,7 +43,7 @@ module.exports = {
     liveReload: false,
     historyApiFallback: true,
     onListening() {
-      console.log('\nBase app: http://localhost:3000/\n')
+      console.log('\nBase app is listening on port 3000.\n')
     },
   },
 }

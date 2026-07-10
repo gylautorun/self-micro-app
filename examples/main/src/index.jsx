@@ -4,40 +4,51 @@ import SimpleMicroApp from '../../../src/index'
 // import SimpleMicroApp from '../../../lib/index'
 import './style.css'
 
+const enableVConsole = process.env.NODE_ENV === 'development' ||
+  new URLSearchParams(window.location.search).get('vconsole') === '1'
+
+if (enableVConsole) {
+  import(/* webpackChunkName: "vconsole" */ 'vconsole').then(({ default: VConsole }) => {
+    new VConsole()
+  })
+}
+
+const getAppUrl = port => `${window.location.protocol}//${window.location.hostname}:${port}/`
+
 const apps = [
   {
     path: '/vue2/',
     name: 'vue2-app',
     label: 'Vue 2',
-    url: 'http://localhost:3006/',
+    url: getAppUrl(3006),
     theme: 'vue',
   },
   {
     path: '/react17/',
     name: 'react17-app',
     label: 'React 17',
-    url: 'http://localhost:3001/',
+    url: getAppUrl(3001),
     theme: 'react',
   },
   {
     path: '/react18/',
     name: 'react18-app',
     label: 'React 18',
-    url: 'http://localhost:3002/',
+    url: getAppUrl(3002),
     theme: 'react',
   },
   {
     path: '/react19/',
     name: 'react19-app',
     label: 'React 19',
-    url: 'http://localhost:3003/',
+    url: getAppUrl(3003),
     theme: 'react19',
   },
   {
     path: '/vue3/',
     name: 'vue3-app',
     label: 'Vue 3',
-    url: 'http://localhost:3004/',
+    url: getAppUrl(3004),
     theme: 'vue',
   },
 ]
@@ -156,7 +167,7 @@ function App () {
       <header className="host-header">
         <div className="host-brand">
           <strong>Self Micro App</strong>
-          <span>React {React.version} 基座 · localhost:3000</span>
+          <span>React {React.version} 基座 · {window.location.host}</span>
         </div>
         <nav className="host-nav" aria-label="子应用切换">
           {apps.map(app => (

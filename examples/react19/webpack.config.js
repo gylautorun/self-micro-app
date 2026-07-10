@@ -8,7 +8,7 @@ module.exports = {
   output: {
     path: path.resolve(__dirname, 'dist'),
     filename: 'react19.[contenthash:8].js',
-    publicPath: `http://localhost:${port}/`,
+    publicPath: '/',
     clean: true,
   },
   module: {

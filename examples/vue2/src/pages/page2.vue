@@ -4,7 +4,7 @@
       <div>
         <span class='app-tag vue-tag'>Vue</span>
         <h1>Vue 2 应用</h1>
-        <p>独立服务：<code>http://localhost:3006/</code></p>
+        <p>独立服务：<code>{{ windowLocation }}</code></p>
       </div>
       <span class='status'>运行中</span>
     </div>
@@ -27,7 +27,8 @@ export default {
   },
   data () {
     return {
-      version: Vue.version
+      version: Vue.version,
+      windowLocation: `${window.location.protocol}//${window.location.hostname}:3006/`
     }
   }
 }

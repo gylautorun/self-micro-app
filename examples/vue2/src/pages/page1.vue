@@ -4,7 +4,7 @@
       <div>
         <span class='app-tag react-tag'>React</span>
         <h1>React 17 子应用</h1>
-        <p>子应用地址：<code>http://localhost:3001/</code></p>
+        <p>子应用地址：<code>{{ reactAppUrl }}</code></p>
       </div>
       <span class='status'>{{ showapp ? '运行中' : '已隐藏' }}</span>
     </div>
@@ -35,7 +35,7 @@
     </section>
     <micro-app
       name='react17-app'
-      url='http://localhost:3001/'
+      :url='reactAppUrl'
       v-if='showapp'
       id='micro-app-react17'
       :data='data'
@@ -53,6 +53,7 @@ export default {
   data () {
     return {
       showapp: true,
+      reactAppUrl: `${window.location.protocol}//${window.location.hostname}:3001/`,
       data: {},
       verifyStatus: '',
       verifyMessage: '等待运行验证',

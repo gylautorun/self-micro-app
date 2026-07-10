@@ -2,7 +2,8 @@ import { fetchSource } from './utils'
 import scopedCSS from './scoped-css'
 
 function fetchSourceForApp (app, url) {
-  return app.sandbox ? app.sandbox.run(fetchSource, undefined, [url]) : fetchSource(url)
+  const sourceUrl = new URL(url, app.url).href
+  return app.sandbox ? app.sandbox.run(fetchSource, undefined, [sourceUrl]) : fetchSource(sourceUrl)
 }
 
 export default function loadHtml (app) {

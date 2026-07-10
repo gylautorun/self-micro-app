@@ -9,7 +9,7 @@ module.exports = {
   output: {
     path: path.resolve(__dirname, 'dist'),
     filename: 'vue3.[contenthash:8].js',
-    publicPath: `http://localhost:${port}/`,
+    publicPath: '/',
     clean: true,
   },
   module: {

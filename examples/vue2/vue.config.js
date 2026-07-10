@@ -1,7 +1,7 @@
 const handleDevServerSocketErrors = require('./plugins/handle-dev-server-socket-errors');
 
 module.exports = {
-  publicPath: 'http://localhost:3006/',
+  publicPath: '/',
   outputDir: 'vue2',
   productionSourceMap: false,
   devServer: {
