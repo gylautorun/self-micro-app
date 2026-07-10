@@ -1,5 +1,6 @@
 import { defineElement } from './element'
 import { EventCenterForBaseApp } from './data'
+import { SandboxManager, runWithoutSandboxContext } from './sandbox'
 
 const BaseAppData = new EventCenterForBaseApp()
 
@@ -7,6 +8,8 @@ const SimpleMicroApp = {
   start () {
     defineElement()
   },
+  SandboxManager,
+  runWithoutSandboxContext,
 }
 
 // 记录原生方法
@@ -34,3 +37,4 @@ Element.prototype.setAttribute = function setAttribute (key, value) {
 }
 
 export default SimpleMicroApp
+export { SandboxManager, runWithoutSandboxContext }

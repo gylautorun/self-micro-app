@@ -1,4 +1,5 @@
 const path = require('path');
+const handleDevServerSocketErrors = require('./plugins/handle-dev-server-socket-errors');
 
 module.exports = {
   // publicPath: '/',
@@ -11,6 +12,9 @@ module.exports = {
     overlay: {
       warnings: false,
       errors: true,
+    },
+    before (app, server) {
+      handleDevServerSocketErrors(server)
     },
     // headers: {
     //   'Access-Control-Allow-Origin': '*',

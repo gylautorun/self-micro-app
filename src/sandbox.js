@@ -3,38 +3,224 @@ import { EventCenterForMicroApp } from './data'
 // 记录addEventListener、removeEventListener原生方法
 const rawWindowAddEventListener = window.addEventListener
 const rawWindowRemoveEventListener = window.removeEventListener
+const rawSetTimeout = window.setTimeout
+const rawSetInterval = window.setInterval
+const rawClearTimeout = window.clearTimeout
+const rawClearInterval = window.clearInterval
+const rawRequestAnimationFrame = window.requestAnimationFrame
+const rawCancelAnimationFrame = window.cancelAnimationFrame
+const rawQueueMicrotask = window.queueMicrotask
+
+export const SandboxManager = {
+  activeSandbox: null,
+  activeAppName: '',
+  sandboxStack: [],
+}
+
+function syncActiveSandbox () {
+  const stack = SandboxManager.sandboxStack
+  const top = stack[stack.length - 1]
+
+  SandboxManager.activeSandbox = top || null
+  SandboxManager.activeAppName = top?.appName || ''
+}
+
+function pushSandboxContext (sandbox) {
+  SandboxManager.sandboxStack.push(sandbox)
+  syncActiveSandbox()
+}
+
+function popSandboxContext (sandbox) {
+  const stack = SandboxManager.sandboxStack
+
+  if (stack[stack.length - 1] === sandbox) {
+    stack.pop()
+  } else {
+    const index = stack.lastIndexOf(sandbox)
+    if (index > -1) stack.splice(index, 1)
+  }
+
+  syncActiveSandbox()
+}
+
+export function runInSandboxContext (sandbox, fn, ctx, args = []) {
+  pushSandboxContext(sandbox)
+  try {
+    return fn.apply(ctx, args)
+  } finally {
+    popSandboxContext(sandbox)
+  }
+}
+
+export function runWithoutSandboxContext (fn, ctx, args = []) {
+  const stack = SandboxManager.sandboxStack
+  const prevStack = stack.slice()
+
+  stack.length = 0
+  syncActiveSandbox()
+
+  try {
+    return fn.apply(ctx, args)
+  } finally {
+    stack.splice(0, stack.length, ...prevStack)
+    syncActiveSandbox()
+  }
+}
+
+function createWrappedCallback (sandbox, fn) {
+  return function (...args) {
+    return runInSandboxContext(sandbox, fn, this, args)
+  }
+}
+
+function createWrappedEventListener (sandbox, listener) {
+  if (typeof listener === 'function') {
+    return createWrappedCallback(sandbox, listener)
+  }
+
+  if (listener && typeof listener.handleEvent === 'function') {
+    return {
+      handleEvent (event) {
+        return runInSandboxContext(sandbox, listener.handleEvent, listener, [event])
+      },
+    }
+  }
+
+  return listener
+}
+
+function getCapture (options) {
+  return typeof options === 'boolean' ? options : Boolean(options?.capture)
+}
+
+function getListenerMapKey (type, options) {
+  return `${type}_${getCapture(options)}`
+}
 
 /**
  * 重写全局事件的监听和解绑
  * @param microWindow 原型对象
+ * @param sandbox 沙箱实例，用于闭包绑定
  */
- function effect (microWindow) {
+function effect (microWindow, sandbox) {
   // 使用Map记录全局事件
   const eventListenerMap = new Map()
+  const originalToWrappedMap = new Map()
+  const timeoutIds = new Set()
+  const intervalIds = new Set()
+  const rafIds = new Set()
 
   // 重写addEventListener
   microWindow.addEventListener = function (type, listener, options) {
-    const listenerList = eventListenerMap.get(type)
-    // 当前事件非第一次监听，则添加缓存
-    if (listenerList) {
-      listenerList.add(listener)
-    } else {
+    if (!listener) return rawWindowAddEventListener.call(window, type, listener, options)
+
+    let listenerList = eventListenerMap.get(type)
+    if (!listenerList) {
       // 当前事件第一次监听，则初始化数据
-      eventListenerMap.set(type, new Set([listener]))
+      listenerList = { wrappeds: new Map() }
+      eventListenerMap.set(type, listenerList)
     }
+
+    // 创建包装后的回调，通过闭包绑定沙箱实例
+    const listenerMapKey = getListenerMapKey(type, options)
+    let listenerMap = originalToWrappedMap.get(listenerMapKey)
+    if (!listenerMap) {
+      listenerMap = new Map()
+      originalToWrappedMap.set(listenerMapKey, listenerMap)
+    }
+
+    let wrappedListener = listenerMap.get(listener)
+
+    if (!wrappedListener) {
+      wrappedListener = createWrappedEventListener(sandbox, listener)
+      listenerMap.set(listener, wrappedListener)
+      listenerList.wrappeds.set(wrappedListener, options)
+    }
+
+    if (wrappedListener === listener) {
+      return rawWindowAddEventListener.call(window, type, listener, options)
+    }
+
     // 执行原生监听函数
-    return rawWindowAddEventListener.call(window, type, listener, options)
+    return rawWindowAddEventListener.call(window, type, wrappedListener, options)
   }
 
   // 重写removeEventListener
   microWindow.removeEventListener = function (type, listener, options) {
     const listenerList = eventListenerMap.get(type)
-    // 从缓存中删除监听函数
-    if (listenerList?.size && listenerList.has(listener)) {
-      listenerList.delete(listener)
+    if (listenerList?.wrappeds?.size) {
+      const listenerMapKey = getListenerMapKey(type, options)
+      const listenerMap = originalToWrappedMap.get(listenerMapKey)
+      const wrappedListener = listenerMap?.get(listener)
+      if (wrappedListener) {
+        rawWindowRemoveEventListener.call(window, type, wrappedListener, options)
+        listenerList.wrappeds.delete(wrappedListener)
+        listenerMap.delete(listener)
+        if (!listenerMap.size) originalToWrappedMap.delete(listenerMapKey)
+      }
     }
     // 执行原生解绑函数
     return rawWindowRemoveEventListener.call(window, type, listener, options)
+  }
+
+  microWindow.setTimeout = function (fn, delay, ...args) {
+    const timeoutId = rawSetTimeout.call(window, () => {
+      timeoutIds.delete(timeoutId)
+      if (typeof fn === 'function') {
+        return runInSandboxContext(sandbox, fn, window, args)
+      }
+    }, delay)
+
+    timeoutIds.add(timeoutId)
+    return timeoutId
+  }
+
+  microWindow.clearTimeout = function (timeoutId) {
+    timeoutIds.delete(timeoutId)
+    return rawClearTimeout.call(window, timeoutId)
+  }
+
+  microWindow.setInterval = function (fn, delay, ...args) {
+    const intervalId = rawSetInterval.call(window, () => {
+      if (typeof fn === 'function') {
+        return runInSandboxContext(sandbox, fn, window, args)
+      }
+    }, delay)
+
+    intervalIds.add(intervalId)
+    return intervalId
+  }
+
+  microWindow.clearInterval = function (intervalId) {
+    intervalIds.delete(intervalId)
+    return rawClearInterval.call(window, intervalId)
+  }
+
+  microWindow.requestAnimationFrame = function (fn) {
+    const rafId = rawRequestAnimationFrame.call(window, (time) => {
+      rafIds.delete(rafId)
+      if (typeof fn === 'function') {
+        return runInSandboxContext(sandbox, fn, window, [time])
+      }
+    })
+
+    rafIds.add(rafId)
+    return rafId
+  }
+
+  microWindow.cancelAnimationFrame = function (rafId) {
+    rafIds.delete(rafId)
+    return rawCancelAnimationFrame.call(window, rafId)
+  }
+
+  if (rawQueueMicrotask) {
+    microWindow.queueMicrotask = function (fn) {
+      return rawQueueMicrotask.call(window, () => {
+        if (typeof fn === 'function') {
+          return runInSandboxContext(sandbox, fn, window)
+        }
+      })
+    }
   }
 
   // 清空残余事件
@@ -44,27 +230,37 @@ const rawWindowRemoveEventListener = window.removeEventListener
     if (eventListenerMap.size) {
       // 将残余的没有解绑的函数依次解绑
       eventListenerMap.forEach((listenerList, type) => {
-        if (listenerList.size) {
-          for (const listener of listenerList) {
-            rawWindowRemoveEventListener.call(window, type, listener)
+        if (listenerList.wrappeds.size) {
+          for (const [wrappedListener, options] of listenerList.wrappeds) {
+            rawWindowRemoveEventListener.call(window, type, wrappedListener, options)
           }
         }
       })
       eventListenerMap.clear()
+      originalToWrappedMap.clear()
     }
+
+    timeoutIds.forEach((timeoutId) => rawClearTimeout.call(window, timeoutId))
+    intervalIds.forEach((intervalId) => rawClearInterval.call(window, intervalId))
+    rafIds.forEach((rafId) => rawCancelAnimationFrame.call(window, rafId))
+    timeoutIds.clear()
+    intervalIds.clear()
+    rafIds.clear()
   }
 }
 
 export default class SandBox {
   active = false // 沙箱是否在运行
-  microWindow = {} // // 代理的对象
+  microWindow = {} // 代理的对象
   injectedKeys = new Set() // 新添加的属性，在卸载时清空
+  appName = '' // 微应用名称，用于标识环境
 
   constructor (appName) {
+    this.appName = appName
     // 创建数据通信对象
     this.microWindow.microApp = new EventCenterForMicroApp(appName)
-    // 卸载钩子
-    this.releaseEffect = effect(this.microWindow)
+    // 卸载钩子，传入沙箱实例用于闭包绑定
+    this.releaseEffect = effect(this.microWindow, this)
 
     this.proxyWindow = new Proxy(this.microWindow, {
       // 取值
@@ -111,6 +307,20 @@ export default class SandBox {
     })
   }
 
+  run (fn, ctx, args) {
+    return runInSandboxContext(this, fn, ctx, args)
+  }
+
+  // 激活沙箱环境（轻量级，栈式管理支持重入）
+  activate () {
+    pushSandboxContext(this)
+  }
+
+  // 失活沙箱环境（轻量级，栈式管理支持重入）
+  deactivate () {
+    popSandboxContext(this)
+  }
+
   // 启动
   start () {
     if (!this.active) {
@@ -137,9 +347,16 @@ export default class SandBox {
     }
   }
 
-  // 绑定js作用域
+  // 生成绑定js作用域后的代码
   bindScope (code) {
-    window.proxyWindow = this.proxyWindow
-    return `;(function(window, self){with(window){;${code}\n}}).call(window.proxyWindow, window.proxyWindow, window.proxyWindow);`
+    return `with(window){;${code}\n}`
+  }
+
+  // 执行子应用js
+  execScript (code) {
+    const executor = new Function('window', 'self', this.bindScope(code))
+    return this.run(() => {
+      return executor.call(this.proxyWindow, this.proxyWindow, this.proxyWindow)
+    })
   }
 }

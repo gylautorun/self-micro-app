@@ -1,8 +1,12 @@
 import { fetchSource } from './utils'
 import scopedCSS from './scopedcss'
 
+function fetchSourceForApp (app, url) {
+  return app.sandbox ? app.sandbox.run(fetchSource, undefined, [url]) : fetchSource(url)
+}
+
 export default function loadHtml (app) {
-  fetchSource(app.url).then((html) => {
+  fetchSourceForApp(app, app.url).then((html) => {
     html = html
       .replace(/<head[^>]*>[\s\S]*?<\/head>/i, (match) => {
         return match
@@ -48,7 +52,7 @@ export default function loadHtml (app) {
  * @param parent 父元素
  * @param app 应用实例
  */
- function extractSourceDom(parent, app) {
+function extractSourceDom(parent, app) {
   const children = Array.from(parent.children)
 
   // 递归每一个子元素
@@ -98,12 +102,12 @@ export default function loadHtml (app) {
  * @param microAppHead micro-app-head
  * @param htmlDom html DOM结构
  */
- export function fetchLinksFromHtml (app, microAppHead, htmlDom) {
+export function fetchLinksFromHtml (app, microAppHead, htmlDom) {
   const linkEntries = Array.from(app.source.links.entries())
   // 通过fetch请求所有css资源
   const fetchLinkPromise = []
   for (const [url] of linkEntries) {
-    fetchLinkPromise.push(fetchSource(url))
+    fetchLinkPromise.push(fetchSourceForApp(app, url))
   }
 
   Promise.all(fetchLinkPromise).then((res) => {
@@ -130,13 +134,13 @@ export default function loadHtml (app) {
  * @param app 应用实例
  * @param htmlDom html DOM结构
  */
- export function fetchScriptsFromHtml (app, htmlDom) {
+export function fetchScriptsFromHtml (app, htmlDom) {
   const scriptEntries = Array.from(app.source.scripts.entries())
   // 通过fetch请求所有js资源
   const fetchScriptPromise = []
   for (const [url, info] of scriptEntries) {
     // 如果是内联script，则不需要请求资源
-    fetchScriptPromise.push(info.code ? Promise.resolve(info.code) :  fetchSource(url))
+    fetchScriptPromise.push(info.code ? Promise.resolve(info.code) : fetchSourceForApp(app, url))
   }
 
   Promise.all(fetchScriptPromise).then((res) => {

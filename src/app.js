@@ -11,8 +11,8 @@ export default class CreateApp {
     this.url = url  // url地址
     this.container = container // micro-app元素
     this.status = 'loading'
-    loadHtml(this)
     this.sandbox = new Sandbox(name)
+    loadHtml(this)
   }
 
   status = 'created' // 组件状态，包括 created/loading/mounted/unmount
@@ -53,7 +53,7 @@ export default class CreateApp {
     this.sandbox.start(this.name)
     // 执行js
     this.source.scripts.forEach((info) => {
-      (0, eval)(this.sandbox.bindScope(info.code))
+      this.sandbox.execScript(info.code)
     })
 
     // 标记应用为已渲染
