@@ -1,14 +1,13 @@
-const path = require('path');
 const handleDevServerSocketErrors = require('./plugins/handle-dev-server-socket-errors');
 
 module.exports = {
-  // publicPath: '/',
+  publicPath: 'http://localhost:3006/',
   outputDir: 'vue2',
   productionSourceMap: false,
   devServer: {
     hot: true,
     disableHostCheck: true,
-    port: 3000,
+    port: 3006,
     overlay: {
       warnings: false,
       errors: true,
@@ -16,9 +15,9 @@ module.exports = {
     before (app, server) {
       handleDevServerSocketErrors(server)
     },
-    // headers: {
-    //   'Access-Control-Allow-Origin': '*',
-    // },
+    headers: {
+      'Access-Control-Allow-Origin': '*',
+    },
   },
   lintOnSave: false,
 
@@ -27,9 +26,5 @@ module.exports = {
     output: {
       jsonpFunction: `webpackJsonp-vue2`,
     }
-  },
-  chainWebpack: config => {
-    config.resolve.alias
-      .set("self-micro-app", path.join(__dirname, '../../src/index.js'))
   },
 }

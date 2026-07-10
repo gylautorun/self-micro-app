@@ -13,8 +13,18 @@ yarn bootstrap
 2、进行开发
 
 ```bash
-yarn start // 访问 http://localhost:3000/
+yarn start
 ```
+
+主应用访问地址：`http://localhost:3000/`
+
+| 示例 | 主应用路由 | 独立服务 |
+| --- | --- | --- |
+| Vue 2 | `http://localhost:3000/vue2/` | `http://localhost:3006/` |
+| React 17 | `http://localhost:3000/react17/` | `http://localhost:3001/` |
+| React 18 | `http://localhost:3000/react18/` | `http://localhost:3002/` |
+| React 19 | `http://localhost:3000/react19/` | `http://localhost:3003/` |
+| Vue 3 | `http://localhost:3000/vue3/` | `http://localhost:3004/` |
 
 3、构建打包
 

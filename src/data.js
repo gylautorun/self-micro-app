@@ -4,6 +4,14 @@ import { appInstanceMap } from './app'
 class EventCenter {
   // 缓存数据和绑定函数
   eventList = new Map()
+
+  createEventInfo () {
+    return {
+      data: undefined,
+      hasData: false,
+      callbacks: new Set(),
+    }
+  }
   /**
    * 绑定监听函数
    * @param name 事件名称
@@ -13,16 +21,17 @@ class EventCenter {
     let eventInfo = this.eventList.get(name)
     // 如果没有缓存，则初始化
     if (!eventInfo) {
-      eventInfo = {
-        data: {},
-        callbacks: new Set(),
-      }
+      eventInfo = this.createEventInfo()
       // 放入缓存
       this.eventList.set(name, eventInfo)
     }
 
     // 记录绑定函数
     eventInfo.callbacks.add(f)
+    // 监听注册前已发送的数据需要补发，避免初始化消息丢失
+    if (eventInfo.hasData) {
+      f(eventInfo.data)
+    }
   }
 
   // 解除绑定
@@ -31,15 +40,22 @@ class EventCenter {
     // eventInfo存在且f为函数则卸载指定函数
     if (eventInfo && typeof f === 'function') {
       eventInfo.callbacks.delete(f)
+    } else if (eventInfo) {
+      eventInfo.callbacks.clear()
     }
   }
 
   // 发送数据
   dispatch (name, data) {
-    const eventInfo = this.eventList.get(name)
+    let eventInfo = this.eventList.get(name)
+    if (!eventInfo) {
+      eventInfo = this.createEventInfo()
+      this.eventList.set(name, eventInfo)
+    }
     // 当数据不相等时才更新
-    if (eventInfo && eventInfo.data !== data) {
+    if (!eventInfo.hasData || eventInfo.data !== data) {
       eventInfo.data = data
+      eventInfo.hasData = true
       // 遍历执行所有绑定函数
       for (const f of eventInfo.callbacks) {
         f(data)

@@ -11,6 +11,12 @@ const rawRequestAnimationFrame = window.requestAnimationFrame
 const rawCancelAnimationFrame = window.cancelAnimationFrame
 const rawQueueMicrotask = window.queueMicrotask
 
+function isWebpackRuntimeKey (key) {
+  return typeof key === 'string' && (
+    key.startsWith('webpackJsonp') || key.startsWith('webpackHotUpdate')
+  )
+}
+
 export const SandboxManager = {
   activeSandbox: null,
   activeAppName: '',
@@ -253,6 +259,7 @@ export default class SandBox {
   active = false // 沙箱是否在运行
   microWindow = {} // 代理的对象
   injectedKeys = new Set() // 新添加的属性，在卸载时清空
+  escapedGlobalKeys = new Set() // 动态chunk必须访问的webpack运行时全局变量
   appName = '' // 微应用名称，用于标识环境
 
   constructor (appName) {
@@ -293,6 +300,12 @@ export default class SandBox {
 
           // 记录添加的变量，用于后续清空操作
           this.injectedKeys.add(key)
+
+          // 异步chunk由浏览器在真实window执行，需要共享唯一的webpack回调注册表
+          if (isWebpackRuntimeKey(key)) {
+            Reflect.set(window, key, value)
+            this.escapedGlobalKeys.add(key)
+          }
         }
 
         return true
@@ -300,6 +313,10 @@ export default class SandBox {
       deleteProperty: (target, key) => {
         // 当前key存在于代理对象上时才满足删除条件
         if (target.hasOwnProperty(key)) {
+          if (this.escapedGlobalKeys.has(key)) {
+            Reflect.deleteProperty(window, key)
+            this.escapedGlobalKeys.delete(key)
+          }
           return Reflect.deleteProperty(target, key)
         }
         return true
@@ -332,6 +349,12 @@ export default class SandBox {
   stop () {
     if (this.active) {
       this.active = false
+
+      // 清理动态chunk注册到真实window的webpack运行时变量
+      this.escapedGlobalKeys.forEach((key) => {
+        Reflect.deleteProperty(window, key)
+      })
+      this.escapedGlobalKeys.clear()
 
       // 清空变量
       this.injectedKeys.forEach((key) => {

@@ -4,14 +4,14 @@
       <div>
         <span class='app-tag vue-tag'>Vue</span>
         <h1>Vue 2 应用</h1>
-        <p>独立入口：<code>http://localhost:3000/vue2/</code></p>
+        <p>独立服务：<code>http://localhost:3006/</code></p>
       </div>
       <span class='status'>运行中</span>
     </div>
     <div class='vue-stage'>
       <img alt='Vue logo' src='../assets/logo.png'>
       <HelloWorld :msg="'Vue 应用 @' + version" />
-      <p class='text-color'>这是 Vue2 项目内容，不会与 React 同时挂载。</p>
+      <p class='text-color'>这是独立运行的 Vue2 子应用。</p>
     </div>
   </section>
 </template>
