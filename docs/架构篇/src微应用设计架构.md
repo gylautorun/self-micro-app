@@ -1,4 +1,4 @@
-# src 微应用设计架构
+# 微应用设计架构
 
 本文以当前 `src` 目录的实现为准，说明微应用从注册、加载、解析、挂载到卸载的完整流程，并说明沙箱、样式隔离和数据通信如何参与这条主流程。
 
@@ -82,6 +82,45 @@ SimpleMicroApp.start()
 1. 作为应用实例和通信事件的唯一标识。
 2. 作为 CSS 隔离前缀的一部分，例如 `micro-app[name=vue3-app]`。
 
+### 核心入口代码
+
+入口负责注册自定义元素，元素生命周期负责创建和销毁 `CreateApp`：
+
+```js
+// src/app.js
+export const appInstanceMap = new Map()
+```
+
+```js
+// src/index.js
+const SimpleMicroApp = {
+  start () {
+    defineElement()
+  },
+  SandboxManager,
+  runWithoutSandboxContext,
+}
+```
+
+```js
+// src/element.js
+connectedCallback () {
+  const app = new CreateApp({
+    name: this.name,
+    url: this.url,
+    container: this,
+  })
+
+  appInstanceMap.set(this.name, app)
+}
+
+export function defineElement () {
+  if (!window.customElements.get('micro-app')) {
+    window.customElements.define('micro-app', MyElement)
+  }
+}
+```
+
 ## 四、加载和挂载流程
 
 ### 4.1 生命周期流程
@@ -131,6 +170,19 @@ stateDiagram-v2
 
 当前实现中，`source.js` 分别处理 CSS 和 JS。`CreateApp.onLoad()` 每完成一类资源就执行一次，只有 `loadCount === 2` 时才真正挂载应用。因此即使其中一类资源不存在，也会通过无资源分支补齐一次完成通知。
 
+对应的资源完成判断位于 `src/app.js`：
+
+```js
+onLoad (htmlDom) {
+  this.loadCount = this.loadCount ? this.loadCount + 1 : 1
+
+  if (this.loadCount === 2 && this.status !== 'unmount') {
+    this.source.html = htmlDom
+    this.mount()
+  }
+}
+```
+
 ### 4.3 HTML 解析
 
 `loadHtml()` 获得微应用 HTML 后，会进行以下处理：
@@ -169,6 +221,50 @@ flowchart LR
     JS --> Mount
 ```
 
+`src/source.js` 在沙箱上下文中请求入口 HTML，再解析并提取资源：
+
+```js
+function fetchSourceForApp (app, url) {
+  return app.sandbox
+    ? app.sandbox.run(fetchSource, undefined, [url])
+    : fetchSource(url)
+}
+
+const htmlDom = document.createElement('div')
+htmlDom.innerHTML = html
+extractSourceDom(htmlDom, app)
+```
+
+提取完成后，`link`、`style`、`script` 分别进入 CSS 处理或 `app.source` 缓存，原始资源节点会被移除。
+
+最底层的资源请求由 `src/utils.js` 提供：
+
+```js
+export function fetchSource (url) {
+  return fetch(url).then((res) => res.text())
+}
+```
+
+远程 CSS 和 JS 资源完成后，分别调用 `app.onLoad()`：
+
+```js
+Promise.all(fetchLinkPromise).then((res) => {
+  res.forEach((code, index) => {
+    const style = document.createElement('style')
+    style.textContent = code
+    scopedCSS(style, app.name)
+    microAppHead.appendChild(style)
+    linkEntries[index][1].code = code
+  })
+
+  app.onLoad(htmlDom)
+})
+```
+
+JS 资源使用同样的缓存模式，内联脚本直接取 `info.code`，外部脚本才发起请求。
+
+外部 JS 的处理逻辑与 CSS 类似：请求完成后写回 `app.source.scripts`，再调用 `app.onLoad(htmlDom)`。
+
 ## 五、DOM 挂载和脚本执行
 
 `CreateApp.mount()` 不会直接使用原始 HTML，而是：
@@ -192,6 +288,28 @@ flowchart TD
     Render[Vue/React 渲染]
 
     Cached --> Clone --> Fragment --> Container --> Start --> Exec --> Render
+```
+
+对应的 `src/app.js` 核心挂载代码：
+
+```js
+mount () {
+  const cloneHtml = this.source.html.cloneNode(true)
+  const fragment = document.createDocumentFragment()
+
+  Array.from(cloneHtml.childNodes).forEach((node) => {
+    fragment.appendChild(node)
+  })
+
+  this.container.appendChild(fragment)
+  this.sandbox.start(this.name)
+
+  this.source.scripts.forEach((info) => {
+    this.sandbox.execScript(info.code)
+  })
+
+  this.status = 'mounted'
+}
 ```
 
 ## 六、JS 沙箱
@@ -222,6 +340,25 @@ flowchart LR
     MicroDocument -->|非 createElement 操作| RealDocument
 ```
 
+`src/sandbox.js` 中的 `proxyWindow` 优先读取 `microWindow`，找不到时才回退到真实 `window`：
+
+```js
+this.proxyWindow = new Proxy(this.microWindow, {
+  get: (target, key) => {
+    if (Reflect.has(target, key)) {
+      return Reflect.get(target, key)
+    }
+
+    const rawValue = Reflect.get(window, key)
+    return typeof rawValue === 'function'
+      ? rawValue.bind(window)
+      : rawValue
+  },
+})
+
+this.microWindow.globalThis = this.proxyWindow
+```
+
 ### 6.2 脚本绑定作用域
 
 `execScript()` 使用 `new Function()` 包装脚本，并通过 `with(window)` 把微应用代码的全局查找指向 `proxyWindow`：
@@ -233,6 +370,26 @@ with (window) {
 ```
 
 实际执行时传入的是当前沙箱的 `proxyWindow`，因此微应用脚本中的 `window`、`self`、`document` 和 `globalThis` 都会优先落到微应用代理环境。
+
+脚本执行的核心代码：
+
+```js
+bindScope (code) {
+  return `with(window){;${code}\n}`
+}
+
+execScript (code) {
+  const executor = new Function('window', 'self', this.bindScope(code))
+
+  return this.run(() => {
+    return executor.call(
+      this.proxyWindow,
+      this.proxyWindow,
+      this.proxyWindow,
+    )
+  })
+}
+```
 
 ### 6.3 沙箱上下文栈
 
@@ -253,9 +410,134 @@ sequenceDiagram
     Manager->>Manager: 恢复上一个上下文
 ```
 
-### 6.4 异步资源和回调
+进入和退出环境由 `runInSandboxContext()` 统一管理：
 
-沙箱包装了以下全局 API：
+```js
+export function runInSandboxContext (sandbox, fn, ctx, args = []) {
+  pushSandboxContext(sandbox)
+
+  try {
+    return fn.apply(ctx, args)
+  } finally {
+    popSandboxContext(sandbox)
+  }
+}
+```
+
+### 6.4 JS 染色与微应用环境判断
+
+#### 6.4.1 “染色”的含义
+
+这里的“JS 染色”不是修改 JS 源码，也不是给脚本添加可见标记，而是给当前同步执行栈附加一个运行时环境标记：
+
+```js
+SandboxManager.activeSandbox
+SandboxManager.activeAppName
+```
+
+环境值的含义如下：
+
+| 状态           | `activeSandbox`         | `activeAppName` | 含义                        |
+| -------------- | ------------------------- | ----------------- | --------------------------- |
+| 基座环境       | `null`                  | `''`            | 当前没有微应用上下文        |
+| Vue3 微应用    | Vue3 对应的`Sandbox`    | `vue3-app`      | 当前代码属于 Vue3 微应用    |
+| React17 微应用 | React17 对应的`Sandbox` | `react17-app`   | 当前代码属于 React17 微应用 |
+
+业务侧通常使用下面的方式读取当前环境：
+
+```js
+const currentEnv = SimpleMicroApp.SandboxManager.activeAppName || 'base'
+```
+
+这个值主要用于调试、日志和判断动态资源请求来源。它本身不负责隔离 JS，真正的隔离由 `proxyWindow` 和 `with(window)` 执行作用域共同完成。
+
+#### 6.4.2 环境标记的更新规则
+
+`SandboxManager.sandboxStack` 是一个后进先出栈，栈顶就是当前环境：
+
+```mermaid
+flowchart TD
+    Empty["sandboxStack = []<br/>activeAppName = base"]
+    Push["pushSandboxContext(sandbox)"]
+    Sync["syncActiveSandbox()"]
+    Active["activeSandbox = 栈顶<br/>activeAppName = 栈顶.appName"]
+    Run["执行当前函数"]
+    Pop["popSandboxContext(sandbox)"]
+    Restore["恢复上一个环境"]
+
+    Empty --> Push --> Sync --> Active --> Run --> Pop --> Restore
+    Restore --> Empty
+```
+
+进入沙箱时：
+
+```text
+sandboxStack: []
+        ↓ push react17-app
+sandboxStack: [react17-app]
+activeAppName: react17-app
+```
+
+退出沙箱时必须恢复状态：
+
+```text
+sandboxStack: [react17-app]
+        ↓ pop
+sandboxStack: []
+activeAppName: base
+```
+
+`runInSandboxContext()` 使用 `try/finally` 完成进入和退出，因此即使微应用代码抛出异常，也不会把微应用环境残留在全局状态中。
+
+#### 6.4.3 同步代码的染色路径
+
+当前有两条主要的同步代码入口：
+
+```mermaid
+flowchart LR
+    Fetch["source.js<br/>fetchSourceForApp"]
+    Run["sandbox.run"]
+    Load["请求微应用 HTML/CSS/JS"]
+    Mount["app.js<br/>mount"]
+    Exec["sandbox.execScript"]
+    Context["runInSandboxContext"]
+    Child["微应用代码"]
+
+    Fetch --> Run --> Load
+    Mount --> Exec --> Context --> Child
+```
+
+具体过程是：
+
+1. `source.js` 请求微应用资源时，通过 `app.sandbox.run(fetchSource)` 进入微应用上下文。
+2. `app.js` 执行微应用脚本时，通过 `sandbox.execScript()` 再进入微应用上下文。
+3. `runInSandboxContext()` 将当前 `Sandbox` 压栈，并同步 `activeAppName`。
+4. 函数执行完成后出栈，恢复基座或上一个微应用环境。
+
+#### 6.4.4 异步回调的环境继承
+
+异步任务真正执行时，原来的同步调用栈已经结束，不能依赖 JS 原生调用栈判断环境。因此 `sandbox.js` 在微应用的代理 window 上包装了定时器、事件和动画 API。
+
+注册阶段记录当前微应用的 `sandbox`，回调执行阶段重新调用 `runInSandboxContext()`：
+
+```mermaid
+sequenceDiagram
+    participant Child as 微应用代码
+    participant Effect as effect 包装层
+    participant Browser as 浏览器事件循环
+    participant Manager as SandboxManager
+    participant Callback as 微应用回调
+
+    Child->>Effect: window.setTimeout(fn)
+    Effect->>Effect: 保存 sandbox 和回调关系
+    Browser-->>Effect: 定时器到期
+    Effect->>Manager: pushSandboxContext(sandbox)
+    Manager->>Callback: 执行 fn
+    Callback-->>Manager: 返回
+    Manager->>Manager: popSandboxContext(sandbox)
+```
+
+目前被包装的 API 包括：
 
 - `addEventListener` / `removeEventListener`
 - `setTimeout` / `clearTimeout`
@@ -263,7 +545,182 @@ sequenceDiagram
 - `requestAnimationFrame` / `cancelAnimationFrame`
 - `queueMicrotask`
 
-包装的目的不是阻止异步执行，而是让回调执行时重新进入对应的微应用沙箱，并在卸载时清理未释放的监听器和定时器。
+这样，微应用的 `resize`、滚动、定时器等回调执行期间，`activeAppName` 仍然能正确指向对应微应用。
+
+定时器回调会在执行前重新进入所属沙箱：
+
+```js
+microWindow.setTimeout = function (fn, delay, ...args) {
+  const timeoutId = rawSetTimeout.call(window, () => {
+    if (typeof fn === 'function') {
+      return runInSandboxContext(sandbox, fn, window, args)
+    }
+  }, delay)
+
+  timeoutIds.add(timeoutId)
+  return timeoutId
+}
+```
+
+#### 6.4.5 嵌套环境判断
+
+使用栈而不是单个全局变量，是为了支持嵌套执行：
+
+```text
+基座代码
+  └─ react17-app 回调
+       └─ vue3-app 回调
+```
+
+执行过程：
+
+```text
+[]
+  -> [react17-app]          activeAppName = react17-app
+  -> [react17-app, vue3-app] activeAppName = vue3-app
+  -> [react17-app]          activeAppName = react17-app
+  -> []                     activeAppName = base
+```
+
+判断规则始终是读取栈顶，而不是遍历所有微应用：
+
+```js
+const stack = SandboxManager.sandboxStack
+const currentSandbox = stack[stack.length - 1]
+```
+
+#### 6.4.6 基座环境逃逸
+
+基座代码可能在某个微应用回调的调用链中执行。此时如果基座发起动态脚本请求，可能错误地继承当前微应用环境。`runWithoutSandboxContext()` 用于显式声明：这一段逻辑属于基座。
+
+它的处理方式是：
+
+1. 复制当前沙箱栈。
+2. 临时清空栈，将环境恢复为 `base`。
+3. 执行基座函数。
+4. 使用 `finally` 恢复原来的栈。
+
+```mermaid
+sequenceDiagram
+    participant Base as 基座逻辑
+    participant Manager as SandboxManager
+    participant Script as 动态基座脚本
+
+    Base->>Manager: runWithoutSandboxContext(fn)
+    Manager->>Manager: 保存原 sandboxStack
+    Manager->>Manager: 清空 stack，activeAppName = base
+    Manager->>Script: 执行 fn
+    Script-->>Manager: 返回
+    Manager->>Manager: 恢复原 sandboxStack
+```
+
+需要注意，`runWithoutSandboxContext()` 是“环境标记逃逸”，不是完整的安全隔离绕过。它只暂时清空上下文栈，不会销毁 `proxyWindow`，也不会撤销已经安装的沙箱 API 包装。
+
+主应用中的验证场景可以简化为：
+
+```js
+const requestEnv = SimpleMicroApp.SandboxManager.activeAppName || 'base'
+loadBaseDynamicScript('基座脚本', requestEnv)
+```
+
+如果这段逻辑位于微应用回调链中，`requestEnv` 可能被标记为微应用名称；使用 `runWithoutSandboxContext()` 后，传入动态脚本的环境值应为 `base`。
+
+基座环境逃逸的核心代码：
+
+```js
+export function runWithoutSandboxContext (fn, ctx, args = []) {
+  const stack = SandboxManager.sandboxStack
+  const prevStack = stack.slice()
+
+  stack.length = 0
+  syncActiveSandbox()
+
+  try {
+    return fn.apply(ctx, args)
+  } finally {
+    stack.splice(0, stack.length, ...prevStack)
+    syncActiveSandbox()
+  }
+}
+```
+
+#### 6.4.7 环境判断的边界
+
+环境标记只能代表“当前受框架管理的执行上下文”，不能覆盖所有浏览器执行场景：
+
+- `activeAppName` 为空只能说明当前没有上下文，不代表代码一定来自基座。
+- 通过真实 `window`、原生异步 API 或未代理的 Promise 链执行的代码，可能无法自动继承环境。
+- 动态 `<script>` 由浏览器加载和执行时，可能已经脱离原始同步调用栈，因此应在发起请求处记录环境。
+- `runWithoutSandboxContext()` 需要由框架或基座明确调用，不能自动推断一段代码是否属于基座。
+
+因此环境判断的推荐原则是：
+
+```text
+执行时使用上下文栈
+异步时使用沙箱包装回调
+动态资源在请求点记录环境
+基座逻辑通过 runWithoutSandboxContext 显式声明
+```
+
+### 6.5 沙箱停止与清理
+
+微应用卸载时调用 `sandbox.stop()`，停止当前沙箱并清理运行期间留下的环境数据：
+
+1. 将 `active` 设置为 `false`。
+2. 删除动态 chunk 注册到真实 `window` 的 webpack 运行时变量。
+3. 清空微应用通过代理 window 注入的变量。
+4. 移除没有主动解绑的事件监听器。
+5. 清除未完成的定时器、定时任务和动画帧。
+6. 清空微应用的数据监听器。
+
+```mermaid
+flowchart TD
+    Unmount["CreateApp.unmount"]
+    Stop["Sandbox.stop"]
+    Active["active = false"]
+    Runtime["清理 webpack 运行时变量"]
+    Globals["清理 microWindow 注入变量"]
+    Events["清理事件、定时器和动画帧"]
+    Data["清理微应用数据监听"]
+    Done["沙箱环境释放"]
+
+    Unmount --> Stop
+    Stop --> Active
+    Stop --> Runtime
+    Stop --> Globals
+    Stop --> Events
+    Stop --> Data
+    Active --> Done
+    Runtime --> Done
+    Globals --> Done
+    Events --> Done
+    Data --> Done
+```
+
+如果卸载发生在普通生命周期调用中，当前上下文会在外层 `runInSandboxContext()` 的 `finally` 中退出，随后 `SandboxManager` 回到基座状态：
+
+```js
+SandboxManager.activeSandbox === null
+SandboxManager.activeAppName === ''
+```
+
+`Sandbox.stop()` 的核心清理逻辑：
+
+```js
+stop () {
+  if (this.active) {
+    this.active = false
+    this.escapedGlobalKeys.forEach(key => {
+      Reflect.deleteProperty(window, key)
+    })
+    this.injectedKeys.forEach(key => {
+      Reflect.deleteProperty(this.microWindow, key)
+    })
+    this.releaseEffect()
+    this.microWindow.microApp.clearDataListener()
+  }
+}
+```
 
 ## 七、样式隔离
 
@@ -281,6 +738,14 @@ HTML 中的 `<style>` 和远程 `<link rel="stylesheet">` 会在 `source.js` 中
 
 ```css
 micro-app[name=vue3-app] .actions button { ... }
+```
+
+静态样式在 `src/source.js` 中直接交给 `scopedCSS()`：
+
+```js
+} else if (dom instanceof HTMLStyleElement) {
+  scopedCSS(dom, app.name)
+}
 ```
 
 ### 7.2 style-loader 动态样式
@@ -307,6 +772,78 @@ sequenceDiagram
 - `@media` 规则。
 - `@supports` 规则。
 - `html`、`body`、`:root` 和 `*` 等顶层选择器。
+
+动态样式由 `src/dom.js` 捕获：
+
+```js
+export function createMicroDocument (onStyleCreated) {
+  const rawDocument = window.document
+
+  return new Proxy(rawDocument, {
+    get (target, key) {
+      if (key === 'createElement') {
+        return function createElement (tagName, ...args) {
+          const element = target.createElement(tagName, ...args)
+
+          if (
+            typeof tagName === 'string' &&
+            tagName.toLowerCase() === 'style'
+          ) {
+            onStyleCreated?.(element)
+          }
+
+          return element
+        }
+      }
+
+      const value = Reflect.get(target, key, target)
+      return typeof value === 'function'
+        ? value.bind(target)
+        : value
+    },
+  })
+}
+```
+
+空的动态 `<style>` 会先注册内容变化监听：
+
+```js
+const observer = new MutationObserver(() => {
+  observer.disconnect()
+  styleElement.textContent = scopedRule(
+    Array.from(styleElement.sheet?.cssRules ?? []),
+    prefix,
+  )
+})
+
+observer.observe(styleElement, { childList: true })
+```
+
+CSS 规则改写的核心是递归处理普通规则、`@media` 和 `@supports`：
+
+```js
+function scopedRule (rules, prefix) {
+  let result = ''
+
+  for (const rule of rules) {
+    switch (rule.type) {
+      case 1:
+        result += scopedStyleRule(rule, prefix)
+        break
+      case 4:
+        result += scopedPackRule(rule, prefix, 'media')
+        break
+      case 12:
+        result += scopedPackRule(rule, prefix, 'supports')
+        break
+      default:
+        result += rule.cssText
+    }
+  }
+
+  return result
+}
+```
 
 样式隔离的边界是“子应用样式不影响基座”。基座的全局样式仍可能影响子应用，因为当前实现没有使用 Shadow DOM 或 iframe。
 
@@ -367,6 +904,48 @@ sequenceDiagram
 微应用之间不直接通信，由基座负责中转
 ```
 
+`src/data.js` 内部使用 `Map + Set` 实现发布订阅：
+
+```js
+class EventCenter {
+  eventList = new Map()
+
+  on (name, callback) {
+    let eventInfo = this.eventList.get(name)
+    if (!eventInfo) {
+      eventInfo = {
+        data: undefined,
+        hasData: false,
+        callbacks: new Set(),
+      }
+      this.eventList.set(name, eventInfo)
+    }
+
+    eventInfo.callbacks.add(callback)
+    if (eventInfo.hasData) callback(eventInfo.data)
+  }
+
+  dispatch (name, data) {
+    const eventInfo = this.eventList.get(name)
+    if (!eventInfo || eventInfo.data === data) return
+
+    eventInfo.data = data
+    eventInfo.hasData = true
+    eventInfo.callbacks.forEach(callback => callback(data))
+  }
+}
+```
+
+基座和微应用通过格式化后的事件名隔离通信通道：
+
+```js
+function formatEventName (appName, fromBaseApp) {
+  return fromBaseApp
+    ? `__from_base_app_${appName}__`
+    : `__from_micro_app_${appName}__`
+}
+```
+
 ## 九、卸载流程
 
 当 `<micro-app>` 从 DOM 中移除时，浏览器触发 `disconnectedCallback()`：
@@ -393,6 +972,27 @@ sequenceDiagram
 
 ```html
 <micro-app name="vue3-app" url="http://localhost:3004/" destory></micro-app>
+```
+
+卸载入口和实例清理代码：
+
+```js
+// src/element.js
+disconnectedCallback () {
+  const app = appInstanceMap.get(this.name)
+  app.unmount(this.hasAttribute('destory'))
+}
+
+// src/app.js
+unmount (destory) {
+  this.status = 'unmount'
+  this.container = null
+  this.sandbox.stop()
+
+  if (destory) {
+    appInstanceMap.delete(this.name)
+  }
+}
 ```
 
 ## 十、完整架构图
@@ -446,3 +1046,21 @@ flowchart TB
 5. `src/sandbox.js`：了解代理 window、作用域绑定和异步上下文。
 6. `src/dom.js` 与 `src/scoped-css.js`：了解动态样式和 CSS 规则改写。
 7. `src/data.js`：了解基座和微应用之间的数据流。
+
+## 十三、源码索引
+
+前面的各个流程节点已经就地给出了对应核心代码。需要从源码回看时，可以按下面的顺序阅读：
+
+| 阅读目标 | 文件 | 入口方法 |
+| --- | --- | --- |
+| 注册微应用 | `src/index.js`、`src/element.js` | `start()`、`defineElement()`、`connectedCallback()` |
+| 创建和挂载实例 | `src/app.js` | `CreateApp`、`onLoad()`、`mount()` |
+| 请求和解析 HTML | `src/source.js`、`src/utils.js` | `loadHtml()`、`fetchSource()` |
+| JS 环境染色 | `src/sandbox.js` | `runInSandboxContext()`、`syncActiveSandbox()` |
+| 基座环境逃逸 | `src/sandbox.js` | `runWithoutSandboxContext()` |
+| 代理 window 执行 | `src/sandbox.js` | `proxyWindow`、`execScript()` |
+| 动态 CSS 隔离 | `src/dom.js`、`src/scoped-css.js` | `createMicroDocument()`、`scopedCSS()` |
+| 数据通信 | `src/index.js`、`src/data.js` | `setAttribute()`、`dispatch()` |
+| 应用卸载 | `src/element.js`、`src/app.js` | `disconnectedCallback()`、`unmount()` |
+
+建议先阅读第 3 至第 9 章的流程和代码，再使用本节索引定位完整实现。
