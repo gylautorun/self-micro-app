@@ -1,5 +1,5 @@
 import { fetchSource } from './utils'
-import scopedCSS from './scopedcss'
+import scopedCSS from './scoped-css'
 
 function fetchSourceForApp (app, url) {
   return app.sandbox ? app.sandbox.run(fetchSource, undefined, [url]) : fetchSource(url)

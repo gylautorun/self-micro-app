@@ -1,4 +1,6 @@
 import { EventCenterForMicroApp } from './data'
+import { createMicroDocument } from './dom'
+import scopedCSS from './scoped-css'
 
 // 记录addEventListener、removeEventListener原生方法
 const rawWindowAddEventListener = window.addEventListener
@@ -264,6 +266,10 @@ export default class SandBox {
 
   constructor (appName) {
     this.appName = appName
+    // 让style-loader创建的样式进入微应用的样式隔离流程
+    this.microWindow.document = createMicroDocument((styleElement) => {
+      scopedCSS(styleElement, appName)
+    })
     // 创建数据通信对象
     this.microWindow.microApp = new EventCenterForMicroApp(appName)
     // 卸载钩子，传入沙箱实例用于闭包绑定
@@ -322,6 +328,9 @@ export default class SandBox {
         return true
       },
     })
+
+    // webpack运行时可能通过globalThis获取document，避免绕过微应用代理。
+    this.microWindow.globalThis = this.proxyWindow
   }
 
   run (fn, ctx, args) {

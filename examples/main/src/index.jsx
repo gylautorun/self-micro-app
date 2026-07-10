@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import SimpleMicroApp from '../../../src/index'
+// import SimpleMicroApp from '../../../lib/index'
 import './style.css'
 
 const apps = [
